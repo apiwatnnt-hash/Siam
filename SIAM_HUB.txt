@@ -1,0 +1,369 @@
+-- SIAM HUB | Client-side ESP + Camera Lock
+-- Intended for testing in your own Roblox experience.
+-- Best used as a LocalScript in StarterPlayer > StarterPlayerScripts.
+-- Visual-only: does not damage, teleport, or modify server state.
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local LocalPlayer = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+
+local CONFIG = {
+    PlayerESP = true,
+    ZombieESP = true,
+    LockEnabled = false,
+    MaxDistance = 1000,
+    Smoothness = 0.18,
+    TeamCheck = false,
+}
+
+local GUI_NAME = "SiamHubGui"
+local oldGui = LocalPlayer:WaitForChild("PlayerGui"):FindFirstChild(GUI_NAME)
+if oldGui then oldGui:Destroy() end
+
+local function getRoot(model)
+    if not model then return nil end
+    return model:FindFirstChild("HumanoidRootPart")
+        or model.PrimaryPart
+        or model:FindFirstChild("Torso")
+        or model:FindFirstChild("UpperTorso")
+end
+
+local function getHumanoid(model)
+    return model and model:FindFirstChildOfClass("Humanoid")
+end
+
+local function alive(model)
+    local hum = getHumanoid(model)
+    return hum and hum.Health > 0
+end
+
+local function distanceFromCharacter(model)
+    local myChar = LocalPlayer.Character
+    local myRoot = getRoot(myChar)
+    local targetRoot = getRoot(model)
+    if not myRoot or not targetRoot then return math.huge end
+    return (myRoot.Position - targetRoot.Position).Magnitude
+end
+
+-- UI
+local gui = Instance.new("ScreenGui")
+gui.Name = GUI_NAME
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+local main = Instance.new("Frame")
+main.Name = "Main"
+main.Size = UDim2.fromOffset(260, 286)
+main.Position = UDim2.new(0, 24, 0.32, 0)
+main.BackgroundColor3 = Color3.fromRGB(13, 19, 29)
+main.BorderSizePixel = 0
+main.Parent = gui
+Instance.new("UICorner", main).CornerRadius = UDim.new(0, 12)
+
+local stroke = Instance.new("UIStroke")
+stroke.Color = Color3.fromRGB(0, 205, 220)
+stroke.Thickness = 1.4
+stroke.Parent = main
+
+local top = Instance.new("Frame")
+top.Size = UDim2.new(1, 0, 0, 42)
+top.BackgroundColor3 = Color3.fromRGB(10, 32, 43)
+top.BorderSizePixel = 0
+top.Parent = main
+Instance.new("UICorner", top).CornerRadius = UDim.new(0, 12)
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -52, 1, 0)
+title.Position = UDim2.fromOffset(13, 0)
+title.BackgroundTransparency = 1
+title.Text = "SIAM HUB"
+title.TextColor3 = Color3.fromRGB(80, 235, 245)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 17
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = top
+
+local hide = Instance.new("TextButton")
+hide.Size = UDim2.fromOffset(30, 28)
+hide.Position = UDim2.new(1, -38, 0, 7)
+hide.BackgroundColor3 = Color3.fromRGB(22, 55, 66)
+hide.Text = "—"
+hide.TextColor3 = Color3.new(1, 1, 1)
+hide.Font = Enum.Font.GothamBold
+hide.TextSize = 18
+hide.Parent = top
+Instance.new("UICorner", hide).CornerRadius = UDim.new(0, 7)
+
+local open = Instance.new("TextButton")
+open.Size = UDim2.fromOffset(112, 36)
+open.Position = UDim2.new(0, 18, 0.72, 0)
+open.BackgroundColor3 = Color3.fromRGB(10, 32, 43)
+open.Text = "OPEN SIAM HUB"
+open.TextColor3 = Color3.fromRGB(80, 235, 245)
+open.Font = Enum.Font.GothamBold
+open.TextSize = 12
+open.Visible = false
+open.Parent = gui
+Instance.new("UICorner", open).CornerRadius = UDim.new(0, 9)
+local openStroke = Instance.new("UIStroke", open)
+openStroke.Color = Color3.fromRGB(0, 205, 220)
+
+hide.MouseButton1Click:Connect(function()
+    main.Visible = false
+    open.Visible = true
+end)
+open.MouseButton1Click:Connect(function()
+    main.Visible = true
+    open.Visible = false
+end)
+
+-- Dragging (mouse + touch)
+do
+    local dragging = false
+    local dragInput, dragStart, startPos
+    top.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = main.Position
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    dragging = false
+                end
+            end)
+        end
+    end)
+    top.InputChanged:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseMovement
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragInput = input
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(input)
+        if dragging and (input == dragInput or input.UserInputType == Enum.UserInputType.Touch) then
+            local delta = input.Position - dragStart
+            main.Position = UDim2.new(
+                startPos.X.Scale, startPos.X.Offset + delta.X,
+                startPos.Y.Scale, startPos.Y.Offset + delta.Y
+            )
+        end
+    end)
+end
+
+local content = Instance.new("Frame")
+content.Position = UDim2.fromOffset(12, 53)
+content.Size = UDim2.new(1, -24, 1, -64)
+content.BackgroundTransparency = 1
+content.Parent = main
+
+local layout = Instance.new("UIListLayout")
+layout.Padding = UDim.new(0, 8)
+layout.SortOrder = Enum.SortOrder.LayoutOrder
+layout.Parent = content
+
+local function makeToggle(labelText, configKey)
+    local button = Instance.new("TextButton")
+    button.Size = UDim2.new(1, 0, 0, 39)
+    button.BackgroundColor3 = Color3.fromRGB(22, 31, 43)
+    button.BorderSizePixel = 0
+    button.AutoButtonColor = true
+    button.Font = Enum.Font.GothamMedium
+    button.TextSize = 13
+    button.TextXAlignment = Enum.TextXAlignment.Left
+    button.Parent = content
+    Instance.new("UICorner", button).CornerRadius = UDim.new(0, 8)
+
+    local function refresh()
+        local enabled = CONFIG[configKey]
+        button.Text = "   " .. labelText .. "                         " .. (enabled and "ON" or "OFF")
+        button.TextColor3 = enabled and Color3.fromRGB(91, 235, 220) or Color3.fromRGB(180, 190, 202)
+        button.BackgroundColor3 = enabled and Color3.fromRGB(18, 52, 58) or Color3.fromRGB(22, 31, 43)
+    end
+    button.MouseButton1Click:Connect(function()
+        CONFIG[configKey] = not CONFIG[configKey]
+        refresh()
+    end)
+    refresh()
+end
+
+makeToggle("Player ESP", "PlayerESP")
+makeToggle("Zombie ESP", "ZombieESP")
+makeToggle("Camera Lock", "LockEnabled")
+
+local info = Instance.new("TextLabel")
+info.Size = UDim2.new(1, 0, 0, 34)
+info.BackgroundTransparency = 1
+info.Text = "Visual tools • Client-side testing"
+info.TextColor3 = Color3.fromRGB(130, 155, 170)
+info.Font = Enum.Font.Gotham
+info.TextSize = 10
+info.Parent = content
+
+-- ESP objects are tracked and cleaned up when targets disappear.
+local espObjects = {}
+
+local function clearESP(model)
+    local item = espObjects[model]
+    if item then
+        if item.highlight then item.highlight:Destroy() end
+        if item.billboard then item.billboard:Destroy() end
+        espObjects[model] = nil
+    end
+end
+
+local function createESP(model, label, color)
+    if espObjects[model] then return end
+    local adornee = model:FindFirstChild("Head") or getRoot(model)
+    if not adornee then return end
+
+    local highlight = Instance.new("Highlight")
+    highlight.Name = "SiamHubHighlight"
+    highlight.Adornee = model
+    highlight.FillColor = color
+    highlight.OutlineColor = color
+    highlight.FillTransparency = 0.78
+    highlight.OutlineTransparency = 0.08
+    highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    highlight.Parent = gui
+
+    local billboard = Instance.new("BillboardGui")
+    billboard.Name = "SiamHubTag"
+    billboard.Adornee = adornee
+    billboard.Size = UDim2.fromOffset(170, 34)
+    billboard.StudsOffset = Vector3.new(0, 2.6, 0)
+    billboard.AlwaysOnTop = true
+    billboard.Parent = gui
+
+    local text = Instance.new("TextLabel")
+    text.Size = UDim2.fromScale(1, 1)
+    text.BackgroundTransparency = 1
+    text.TextColor3 = color
+    text.TextStrokeTransparency = 0.35
+    text.Font = Enum.Font.GothamBold
+    text.TextSize = 12
+    text.Parent = billboard
+
+    espObjects[model] = {
+        highlight = highlight,
+        billboard = billboard,
+        text = text,
+        label = label,
+    }
+end
+
+local function isPlayerCharacter(model)
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer and player.Character == model then
+            return true, player
+        end
+    end
+    return false, nil
+end
+
+local function updateESP()
+    local seen = {}
+
+    if CONFIG.PlayerESP then
+        for _, player in ipairs(Players:GetPlayers()) do
+            if player ~= LocalPlayer and player.Character and alive(player.Character) then
+                local char = player.Character
+                local sameTeam = LocalPlayer.Team ~= nil and player.Team == LocalPlayer.Team
+                if not (CONFIG.TeamCheck and sameTeam) and distanceFromCharacter(char) <= CONFIG.MaxDistance then
+                    seen[char] = true
+                    createESP(char, player.DisplayName or player.Name, Color3.fromRGB(65, 220, 255))
+                end
+            end
+        end
+    end
+
+    if CONFIG.ZombieESP then
+        local zombies = workspace:FindFirstChild("Zombies")
+        if zombies then
+            for _, zombie in ipairs(zombies:GetChildren()) do
+                if zombie:IsA("Model") and alive(zombie) and distanceFromCharacter(zombie) <= CONFIG.MaxDistance then
+                    seen[zombie] = true
+                    createESP(zombie, zombie.Name, Color3.fromRGB(255, 85, 85))
+                end
+            end
+        end
+    end
+
+    for model, item in pairs(espObjects) do
+        if not seen[model] or not model.Parent then
+            clearESP(model)
+        else
+            local dist = math.floor(distanceFromCharacter(model))
+            item.text.Text = string.format("%s  [%dm]", item.label, dist)
+        end
+    end
+end
+
+-- Camera lock selects the living target closest to the screen center.
+local function getBestTarget()
+    local bestModel, bestScore = nil, math.huge
+    local viewport = Camera.ViewportSize
+    local center = Vector2.new(viewport.X / 2, viewport.Y / 2)
+
+    local candidates = {}
+    if CONFIG.PlayerESP then
+        for _, player in ipairs(Players:GetPlayers()) do
+            if player ~= LocalPlayer and player.Character then
+                local sameTeam = LocalPlayer.Team ~= nil and player.Team == LocalPlayer.Team
+                if not (CONFIG.TeamCheck and sameTeam) then
+                    table.insert(candidates, player.Character)
+                end
+            end
+        end
+    end
+    if CONFIG.ZombieESP then
+        local zombies = workspace:FindFirstChild("Zombies")
+        if zombies then
+            for _, zombie in ipairs(zombies:GetChildren()) do
+                if zombie:IsA("Model") then table.insert(candidates, zombie) end
+            end
+        end
+    end
+
+    for _, model in ipairs(candidates) do
+        local root = getRoot(model)
+        if root and alive(model) and distanceFromCharacter(model) <= CONFIG.MaxDistance then
+            local point, onScreen = Camera:WorldToViewportPoint(root.Position)
+            if onScreen and point.Z > 0 then
+                local score = (Vector2.new(point.X, point.Y) - center).Magnitude
+                if score < bestScore then
+                    bestScore = score
+                    bestModel = model
+                end
+            end
+        end
+    end
+    return bestModel
+end
+
+local updateAccumulator = 0
+RunService.RenderStepped:Connect(function(dt)
+    updateAccumulator += dt
+    if updateAccumulator >= 0.15 then
+        updateAccumulator = 0
+        updateESP()
+    end
+
+    if CONFIG.LockEnabled then
+        local target = getBestTarget()
+        local part = target and (target:FindFirstChild("Head") or getRoot(target))
+        if part then
+            local desired = CFrame.new(Camera.CFrame.Position, part.Position)
+            Camera.CFrame = Camera.CFrame:Lerp(desired, math.clamp(CONFIG.Smoothness, 0.01, 1))
+        end
+    end
+end)
+
+Players.PlayerRemoving:Connect(function(player)
+    if player.Character then clearESP(player.Character) end
+end)
+
+print("SIAM HUB loaded. Use the on-screen toggles to enable features.")
